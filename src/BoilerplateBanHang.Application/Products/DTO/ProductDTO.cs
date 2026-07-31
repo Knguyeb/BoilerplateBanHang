@@ -18,6 +18,8 @@ namespace BoilerplateBanHang.Products.DTO
         public string FormattedPrice { get; set; }
         public int Stock { get; set; }  
         public int BrandID { get; set; }
+        public string BrandName { get; set; }
         public int CategoryID { get; set; }
+        public string CategoryName { get; set; }
     }
 }

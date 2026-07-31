@@ -34,7 +34,10 @@ namespace BoilerplateBanHang.Orders
 
         public async Task<List<OrderDTO>> GetAllOrderAsync()
         {
-            var orders = await _orderRepository.GetAllIncluding(o => o.Customer, o => o.OrderDetails)
+            var orders = await _orderRepository.GetAll()
+                .Include(o => o.Customer)
+                .Include(o => o.OrderDetails)
+                .ThenInclude(od => od.Product)
                 .ToListAsync();
 
             var dtos = ObjectMapper.Map<List<OrderDTO>>(orders);
@@ -55,9 +58,8 @@ namespace BoilerplateBanHang.Orders
                     foreach (var detailDto in dtos[i].OrderDetails)
                     {
                         var detailEntity = orders[i].OrderDetails.FirstOrDefault(d => d.Id == detailDto.Id);
-                        if (detailEntity != null) // Đã gộp check null
+                        if (detailEntity != null)
                         {
-                            // Format giá tiền của từng sản phẩm trong chi tiết
                             detailDto.FormattedUnitPrice = detailEntity.UnitPrice.ToString("N0") + " VNĐ";
 
                             if (detailEntity.Product != null)
