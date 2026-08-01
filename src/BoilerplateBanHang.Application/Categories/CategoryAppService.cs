@@ -1,5 +1,7 @@
 ﻿using Abp.Application.Services;
+using Abp.Authorization;
 using Abp.Domain.Repositories;
+using Abp.EntityFrameworkCore.Repositories;
 using BoilerplateBanHang.Categories.DTO;
 using BoilerplateBanHang.Models;
 using Microsoft.EntityFrameworkCore;
@@ -26,19 +28,24 @@ namespace BoilerplateBanHang.Categories
 
         private async Task CheckInputAsync(string categoryCode, int? excludeId = null)
         {
-            var duplicateBrand = await _categoryRepository.FirstOrDefaultAsync(c => c.CategoryCode == categoryCode && (!excludeId.HasValue || c.Id != excludeId.Value));
+            var duplicateBrand = await _categoryRepository.GetAll()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.CategoryCode == categoryCode && (!excludeId.HasValue || c.Id != excludeId.Value));
             if (duplicateBrand != null)
             {
-                throw new Abp.UI.UserFriendlyException($"Mã danh mục'{categoryCode}' đã tồn tại trong hệ thống (Trùng CategoryCode)!");
+                throw new Abp.UI.UserFriendlyException($"Mã danh mục '{categoryCode}' đã tồn tại trong hệ thống (Trùng CategoryCode)!");
             }
         }
 
         public async Task<List<CategoryDTO>> GetAllCategoryAsync()
         {
-            var list = await _categoryRepository.GetAllListAsync();
+            var list = await _categoryRepository.GetAll()
+                .AsNoTracking()
+                .ToListAsync();
             return ObjectMapper.Map<List<CategoryDTO>>(list);
         }
 
+        [AbpAuthorize]
         public async Task CreateCategoryAsync(CreateCategoryDTO input)
         {
             await CheckInputAsync(input.CategoryCode);
@@ -47,6 +54,7 @@ namespace BoilerplateBanHang.Categories
             await _categoryRepository.InsertAsync(category);
         }
 
+        [AbpAuthorize]
         public async Task UpdateCategoryAsync(CategoryDTO input)
         {
             await CheckInputAsync(input.CategoryCode, input.Id);
@@ -56,49 +64,91 @@ namespace BoilerplateBanHang.Categories
             await _categoryRepository.UpdateAsync(category);
         }
 
+        [AbpAuthorize]
         public async Task DeleteCategoryAsync(int id)
         {
-            var isCategoryInUse = await _productRepository.GetAll().AnyAsync(p => p.BrandId == id);
+            var isCategoryInUse = await _productRepository.GetAll()
+                .AsNoTracking()
+                .AnyAsync(p => p.CategoryId == id);
 
             if (isCategoryInUse)
             {
                 throw new Abp.UI.UserFriendlyException("Không thể xóa! Danh mục này đang có sản phẩm tồn tại trong hệ thống. Vui lòng xóa hết sản phẩm của danh mục này trước.");
-            } 
+            }
             await _categoryRepository.DeleteAsync(id);
         }
 
-        public async Task CreateMultipleCategoriesAsync(List<CreateCategoryDTO> inputList)
+        [AbpAuthorize]
+        public async Task<ImportCategoryResultDTO> CreateMultipleCategoriesAsync(List<CreateCategoryDTO> inputList)
         {
-            if (inputList == null | !inputList.Any())
+            var result = new ImportCategoryResultDTO();
+
+            if (inputList == null || !inputList.Any())
             {
-                throw new Abp.UI.UserFriendlyException("Danh sách không được trống!");
+                result.Errors.Add(new CategoryErrorDetailDTO
+                {
+                    ErrorCode = "EMPTY_LIST",
+                    FieldName = "General",
+                    Message = "Danh sách không được trống!"
+                });
+                return result;
             }
 
-            var duplicateInInput = inputList
+            var duplicateCodeInInput = inputList
                 .GroupBy(c => c.CategoryCode)
                 .Where(t => t.Count() > 1)
                 .Select(t => t.Key)
-                .ToList();
+                .ToHashSet();
 
-            if (duplicateInInput.Any())
-            {
-                throw new Abp.UI.UserFriendlyException($"Có mã danh mục bị lặp lại trong danh sách gửi lên: {string.Join(", ", duplicateInInput)}");
-            }
-
-            var codes = inputList.Select(c => c.CategoryCode).ToList();
-            var existingCode = await _categoryRepository.GetAllListAsync(c => codes.Contains(c.CategoryCode));
-
-            if (existingCode.Any())
-            {
-                var existingCodes = string.Join(", ", existingCode.Select(c => c.CategoryCode));
-                throw new Abp.UI.UserFriendlyException($"Các mã danh mục sau đã tồn tại trong hệ thống: {existingCodes}");
-            }
-
+            int index = 0;
             foreach (var input in inputList)
             {
-                var categories = ObjectMapper.Map<Category>(input);
-                await _categoryRepository.InsertAsync(categories);
+                index++;
+
+                if (duplicateCodeInInput.Contains(input.CategoryCode))
+                {
+                    result.Errors.Add(new CategoryErrorDetailDTO
+                    {
+                        RowIndex = index,
+                        FieldName = "CategoryCode",
+                        ErrorCode = "DUPLICATE_IN_INPUT",
+                        Message = $"Mã danh mục '{input.CategoryCode}' bị lặp lại trong danh sách."
+                    });
+                }
             }
+
+            if (!result.IsSuccess) return result;
+
+            var codes = inputList.Select(c => c.CategoryCode).Distinct().ToList();
+            var existingCodes = (await _categoryRepository.GetAll()
+                .AsNoTracking()
+                .Where(c => codes.Contains(c.CategoryCode))
+                .Select(c => c.CategoryCode)
+                .ToListAsync())
+                .ToHashSet();
+
+            if (existingCodes.Any())
+            {
+                for (int i = 0; i < inputList.Count; i++)
+                {
+                    if (existingCodes.Contains(inputList[i].CategoryCode))
+                    {
+                        result.Errors.Add(new CategoryErrorDetailDTO
+                        {
+                            RowIndex = i + 1,
+                            FieldName = "CategoryCode",
+                            ErrorCode = "DUPLICATE_IN_DB",
+                            Message = $"Mã danh mục '{inputList[i].CategoryCode}' đã tồn tại trong hệ thống."
+                        });
+                    }
+                }
+                return result;
+            }
+
+            var categoriesToInsert = ObjectMapper.Map<List<Category>>(inputList);
+            await _categoryRepository.InsertRangeAsync(categoriesToInsert);
+
+            return result;
         }
     }
 }

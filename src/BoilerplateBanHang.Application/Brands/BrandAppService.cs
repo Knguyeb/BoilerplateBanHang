@@ -1,5 +1,7 @@
 ﻿using Abp.Application.Services;
+using Abp.Authorization;
 using Abp.Domain.Repositories;
+using Abp.EntityFrameworkCore.Repositories;
 using BoilerplateBanHang.Brands.DTO;
 using BoilerplateBanHang.Models;
 using Microsoft.EntityFrameworkCore;
@@ -24,7 +26,9 @@ namespace BoilerplateBanHang.Brands
 
         private async Task CheckInputAsync(string brandCode, int? excludeId = null)
         {
-            var duplicateBrand = await _brandRepository.FirstOrDefaultAsync(b => b.BrandCode == brandCode && (!excludeId.HasValue || b.Id != excludeId.Value));
+            var duplicateBrand = await _brandRepository.GetAll()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(b => b.BrandCode == brandCode && (!excludeId.HasValue || b.Id != excludeId.Value));
             if (duplicateBrand != null)
             {
                 throw new Abp.UI.UserFriendlyException($"Mã thương hiệu '{brandCode}' đã tồn tại trong hệ thống (Trùng BrandCode)!");
@@ -33,10 +37,13 @@ namespace BoilerplateBanHang.Brands
 
         public async Task<List<BrandDTO>> GetAllBrandAsync()
         {
-            var list = await _brandRepository.GetAllListAsync();
+            var list = await _brandRepository.GetAll()
+                .AsNoTracking()
+                .ToListAsync();
             return ObjectMapper.Map<List<BrandDTO>>(list);
         }
 
+        [AbpAuthorize]
         public async Task CreateBrandAsync(CreateBrandDTO input)
         {
             await CheckInputAsync(input.BrandCode);
@@ -45,6 +52,7 @@ namespace BoilerplateBanHang.Brands
             await _brandRepository.InsertAsync(brand);
         }
 
+        [AbpAuthorize]
         public async Task UpdateBrandAsync(BrandDTO input)
         {
             await CheckInputAsync(input.BrandCode, input.Id);
@@ -54,6 +62,7 @@ namespace BoilerplateBanHang.Brands
             await _brandRepository.UpdateAsync(brand);
         }
 
+        [AbpAuthorize]
         public async Task DeleteBrandAsync(int id)
         {
             var isBrandInUse = await _productRepository.GetAll().AnyAsync(p => p.BrandId == id);
@@ -66,38 +75,77 @@ namespace BoilerplateBanHang.Brands
             await _brandRepository.DeleteAsync(id);
         }
 
-        public async Task CreateMultipleBrandsAsync(List<CreateBrandDTO> inputList)
+        [AbpAuthorize]
+        public async Task<ImportBrandResultDTO> CreateMultipleBrandsAsync(List<CreateBrandDTO> inputList)
         {
-            if (inputList == null | !inputList.Any())
+            var result = new ImportBrandResultDTO();
+
+            if (inputList == null || !inputList.Any())
             {
-                throw new Abp.UI.UserFriendlyException("Danh sách không được trống!");
+                result.Errors.Add(new BrandErrorDetailDTO
+                {
+                    ErrorCode = "EMPTY_LIST",
+                    FieldName = "General",
+                    Message = "Danh sách không được trống!"
+                });
+                return result;
             }
 
-            var duplicateInInput = inputList
+            var duplicateCodeInInput = inputList
                 .GroupBy(b => b.BrandCode)
                 .Where(g => g.Count() > 1)
-                .Select(g =>g.Key)
-                .ToList();
+                .Select(g => g.Key)
+                .ToHashSet();
 
-            if (duplicateInInput.Any())
-            {
-                throw new Abp.UI.UserFriendlyException($"Có mã thương hiệu bị lặp lại trong danh sách gửi lên: {string.Join(", ", duplicateInInput)}");
-            }
-
-            var codes = inputList.Select(b => b.BrandCode).ToList();
-            var existingCode= await _brandRepository.GetAllListAsync(b => codes.Contains(b.BrandCode));
-
-            if (existingCode.Any())
-            {
-                var existingCodes = string.Join(", ", existingCode.Select(b => b.BrandCode));
-                throw new Abp.UI.UserFriendlyException($"Các mã thương hiệu sau đã tồn tại trong hệ thống: {existingCodes}");
-            }
-
+            int index = 0;
             foreach (var input in inputList)
             {
-                var brand = ObjectMapper.Map<Brand>(input);
-                await _brandRepository.InsertAsync(brand);
+                index++;
+
+                if (duplicateCodeInInput.Contains(input.BrandCode))
+                {
+                    result.Errors.Add(new BrandErrorDetailDTO
+                    {
+                        RowIndex = index,
+                        FieldName = "BrandCode",
+                        ErrorCode = "DUPLICATE_IN_INPUT",
+                        Message = $"Mã thương hiệu '{input.BrandCode}' bị lặp lại trong danh sách."
+                    });
+                }
             }
+
+            if (!result.IsSuccess) return result;
+
+            var codes = inputList.Select(b => b.BrandCode).Distinct().ToList();
+            var existingCodes = (await _brandRepository.GetAll()
+                .AsNoTracking()
+                .Where(b => codes.Contains(b.BrandCode))
+                .Select(b => b.BrandCode)
+                .ToListAsync())
+                .ToHashSet();
+
+            if (existingCodes.Any())
+            {
+                for (int i = 0; i < inputList.Count; i++)
+                {
+                    if (existingCodes.Contains(inputList[i].BrandCode))
+                    {
+                        result.Errors.Add(new BrandErrorDetailDTO
+                        {
+                            RowIndex = i + 1,
+                            FieldName = "BrandCode",
+                            ErrorCode = "DUPLICATE_IN_DB",
+                            Message = $"Mã thương hiệu '{inputList[i].BrandCode}' đã tồn tại trong hệ thống."
+                        });
+                    }
+                }
+                return result;
+            }
+
+            var brandsToInsert = ObjectMapper.Map<List<Brand>>(inputList);
+            await _brandRepository.InsertRangeAsync(brandsToInsert);
+
+            return result;
         }
     }
 }

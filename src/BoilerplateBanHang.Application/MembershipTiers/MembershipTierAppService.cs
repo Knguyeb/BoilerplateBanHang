@@ -1,7 +1,6 @@
 ﻿using Abp.Application.Services;
-using Abp.Application.Services;
+using Abp.Authorization;
 using Abp.Domain.Repositories;
-using AutoMapper.Internal.Mappers;
 using BoilerplateBanHang.MembershipTiers.DTO;
 using BoilerplateBanHang.Models;
 using Microsoft.EntityFrameworkCore;
@@ -10,6 +9,7 @@ using System.Threading.Tasks;
 
 namespace BoilerplateBanHang.MembershipTiers
 {
+    [AbpAuthorize]
     public class MembershipTierAppService : ApplicationService
     {
         private readonly IRepository<MembershipTier, int> _membershipTierRepository;
@@ -21,7 +21,9 @@ namespace BoilerplateBanHang.MembershipTiers
 
         public async Task<List<MembershipTierDTO>> GetAllMembershipTierAsync()
         {
-            var tiers = await _membershipTierRepository.GetAllListAsync();
+            var tiers = await _membershipTierRepository.GetAll()
+                .AsNoTracking()
+                .ToListAsync();
             return ObjectMapper.Map<List<MembershipTierDTO>>(tiers);
         }
 

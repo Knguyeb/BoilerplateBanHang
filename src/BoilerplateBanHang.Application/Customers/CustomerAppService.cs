@@ -1,15 +1,18 @@
-﻿using System.Collections.Generic;
-using System.Linq;
-using System.Threading.Tasks;
-using Abp.Application.Services;
+﻿using Abp.Application.Services;
+using Abp.Authorization;
 using Abp.Domain.Repositories;
+using Abp.EntityFrameworkCore.Repositories;
 using Abp.Linq.Extensions;
 using BoilerplateBanHang.Customers.DTO;
 using BoilerplateBanHang.Models;
 using Microsoft.EntityFrameworkCore;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
 
 namespace BoilerplateBanHang.Customers
 {
+    [AbpAuthorize]
     public class CustomerAppService : ApplicationService
     {
         private readonly IRepository<Customer, int> _customerRepository;
@@ -28,7 +31,9 @@ namespace BoilerplateBanHang.Customers
 
         private async Task CheckInputAsync(string phone, string email, int? excludeId = null)
         {
-            var duplicatePhone = await _customerRepository.FirstOrDefaultAsync(c => c.Phone == phone && (!excludeId.HasValue || c.Id != excludeId.Value));
+            var duplicatePhone = await _customerRepository.GetAll()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Phone == phone && (!excludeId.HasValue || c.Id != excludeId.Value));
             if (duplicatePhone != null)
             {
                 throw new Abp.UI.UserFriendlyException($"Số điện thoại '{phone}' đã tồn tại trong hệ thống (Trùng số điện thoại)!");
@@ -36,7 +41,9 @@ namespace BoilerplateBanHang.Customers
 
             if (!string.IsNullOrEmpty(email))
             {
-                var duplicateEmail = await _customerRepository.FirstOrDefaultAsync(c => c.Email == email && (!excludeId.HasValue || c.Id != excludeId.Value));
+                var duplicateEmail = await _customerRepository.GetAll()
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.Email == email && (!excludeId.HasValue || c.Id != excludeId.Value));
                 if (duplicateEmail != null)
                 {
                     throw new Abp.UI.UserFriendlyException($"Email '{email}' đã tồn tại trong hệ thống (Trùng Email)!");
@@ -47,6 +54,7 @@ namespace BoilerplateBanHang.Customers
         public async Task<List<CustomerDTO>> GetAllAsync(string keyword)
         {
             var query = _customerRepository.GetAllIncluding(c => c.MembershipTier)
+                .AsNoTracking()
                 .WhereIf(!string.IsNullOrEmpty(keyword),
                     c => c.Phone.Contains(keyword) || c.FullName.ToLower().Contains(keyword.ToLower()));
 
@@ -89,7 +97,9 @@ namespace BoilerplateBanHang.Customers
 
         public async Task DeleteAsync(int id)
         {
-            var hasOrders = await _orderRepository.GetAll().AnyAsync(o => o.CustomerID == id);
+            var hasOrders = await _orderRepository.GetAll()
+                .AsNoTracking()
+                .AnyAsync(o => o.CustomerID == id);
 
             if (hasOrders)
             {
@@ -101,7 +111,10 @@ namespace BoilerplateBanHang.Customers
 
         private async Task UpdateCustomerTierAsync(Customer customer)
         {
-            var tiers = await _membershipTierRepository.GetAllListAsync(t => t.MinPoints <= customer.RewardPoints);
+            var tiers = await _membershipTierRepository.GetAll()
+                .AsNoTracking()
+                .Where(t => t.MinPoints <= customer.RewardPoints)
+                .ToListAsync();
 
             if (tiers.Any())
             {
@@ -114,67 +127,122 @@ namespace BoilerplateBanHang.Customers
             }
         }
 
-        public async Task CreateMultipleCustomersAsync(List<CreateCustomerDTO> inputList)
+        public async Task<ImportCustomerResultDTO> CreateMultipleCustomersAsync(List<CreateCustomerDTO> inputList)
         {
-            if (inputList == null | !inputList.Any())
+            var result = new ImportCustomerResultDTO();
+
+            if (inputList == null || !inputList.Any())
             {
-                throw new Abp.UI.UserFriendlyException("Danh sách không được rỗng!");
+                result.Errors.Add(new CustomerErrorDetailDTO
+                {
+                    ErrorCode = "EMPTY_LIST",
+                    FieldName = "General",
+                    Message = "Danh sách không được rỗng!"
+                });
+                return result;
             }
 
             var duplicatePhoneInInput = inputList
                 .GroupBy(c => c.Phone)
                 .Where(g => g.Count() > 1)
                 .Select(g => g.Key)
-                .ToList();
-
-            if (duplicatePhoneInInput.Any())
-            {
-                throw new Abp.UI.UserFriendlyException($"Có số điện thoại bị lặp lại trong danh sách gửi lên: {string.Join(", ", duplicatePhoneInInput)}");
-            }
+                .ToHashSet();
 
             var duplicateEmailInInput = inputList
                 .Where(c => !string.IsNullOrEmpty(c.Email))
                 .GroupBy(c => c.Email)
                 .Where(g => g.Count() > 1)
                 .Select(g => g.Key)
-                .ToList();
+                .ToHashSet();
 
-            if (duplicateEmailInInput.Any())
+            int index = 0;
+            foreach (var input in inputList)
             {
-                throw new Abp.UI.UserFriendlyException($"Có email bị lặp lại trong danh sách gửi lên: {string.Join(", ", duplicateEmailInInput)}");
+                index++;
+
+                if (duplicatePhoneInInput.Contains(input.Phone))
+                {
+                    result.Errors.Add(new CustomerErrorDetailDTO
+                    {
+                        RowIndex = index,
+                        FieldName = "Phone",
+                        ErrorCode = "DUPLICATE_PHONE_IN_INPUT",
+                        Message = $"Số điện thoại '{input.Phone}' bị lặp lại trong danh sách."
+                    });
+                }
+
+                if (!string.IsNullOrEmpty(input.Email) && duplicateEmailInInput.Contains(input.Email))
+                {
+                    result.Errors.Add(new CustomerErrorDetailDTO
+                    {
+                        RowIndex = index,
+                        FieldName = "Email",
+                        ErrorCode = "DUPLICATE_EMAIL_IN_INPUT",
+                        Message = $"Email '{input.Email}' bị lặp lại trong danh sách."
+                    });
+                }
             }
 
-            var phones = inputList.Select(c => c.Phone).ToList();
-            var emails = inputList.Where(c => !string.IsNullOrEmpty(c.Email)).Select(c => c.Email).ToList();
+            if (!result.IsSuccess) return result;
 
-            var duplicateMessages = new List<string>();
+            var phones = inputList.Select(c => c.Phone).Distinct().ToList();
+            var emails = inputList.Where(c => !string.IsNullOrEmpty(c.Email)).Select(c => c.Email).Distinct().ToList();
 
-            var existingByPhone = await _customerRepository.GetAllListAsync(c => phones.Contains(c.Phone));
-            if (existingByPhone.Any())
+            var existingPhones = (await _customerRepository.GetAll()
+                .AsNoTracking()
+                .Where(c => phones.Contains(c.Phone))
+                .Select(c => c.Phone)
+                .ToListAsync())
+                .ToHashSet();
+
+            var existingEmails = (await _customerRepository.GetAll()
+                .AsNoTracking()
+                .Where(c => !string.IsNullOrEmpty(c.Email) && emails.Contains(c.Email))
+                .Select(c => c.Email)
+                .ToListAsync())
+                .ToHashSet();
+
+            if (existingPhones.Any() || existingEmails.Any())
             {
-                var matchedPhones = string.Join(", ", existingByPhone.Select(c => c.Phone));
-                duplicateMessages.Add($"Số điện thoại đã tồn tại: {matchedPhones}");
+                for (int i = 0; i < inputList.Count; i++)
+                {
+                    if (existingPhones.Contains(inputList[i].Phone))
+                    {
+                        result.Errors.Add(new CustomerErrorDetailDTO
+                        {
+                            RowIndex = i + 1,
+                            FieldName = "Phone",
+                            ErrorCode = "DUPLICATE_PHONE_IN_DB",
+                            Message = $"Số điện thoại '{inputList[i].Phone}' đã tồn tại trong hệ thống."
+                        });
+                    }
+
+                    if (!string.IsNullOrEmpty(inputList[i].Email) && existingEmails.Contains(inputList[i].Email))
+                    {
+                        result.Errors.Add(new CustomerErrorDetailDTO
+                        {
+                            RowIndex = i + 1,
+                            FieldName = "Email",
+                            ErrorCode = "DUPLICATE_EMAIL_IN_DB",
+                            Message = $"Email '{inputList[i].Email}' đã tồn tại trong hệ thống."
+                        });
+                    }
+                }
+                return result;
             }
 
-            var existingByEmail = await _customerRepository.GetAllListAsync(c => !string.IsNullOrEmpty(c.Email) && emails.Contains(c.Email));
-            if (existingByEmail.Any())
-            {
-                var matchedEmails = string.Join(", ", existingByEmail.Select(c => c.Email));
-                duplicateMessages.Add($"Email đã tồn tại: {matchedEmails}");
-            }
-
-            if (duplicateMessages.Any())
-            {
-                throw new Abp.UI.UserFriendlyException(string.Join(" | ", duplicateMessages));
-            }
-
+            var customersToInsert = new List<Customer>();
             foreach (var input in inputList)
             {
                 var customer = ObjectMapper.Map<Customer>(input);
                 customer.RewardPoints = 0;
                 await UpdateCustomerTierAsync(customer);
-                await _customerRepository.InsertAsync(customer);
+                customersToInsert.Add(customer);
             }
+
+            await _customerRepository.InsertRangeAsync(customersToInsert);
+
+            return result;
         }
     }
 }
