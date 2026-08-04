@@ -5,6 +5,7 @@ using Abp.EntityFrameworkCore.Repositories;
 using Abp.Linq.Extensions;
 using BoilerplateBanHang.Customers.DTO;
 using BoilerplateBanHang.Models;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Collections.Generic;
 using System.Linq;
@@ -53,23 +54,21 @@ namespace BoilerplateBanHang.Customers
 
         public async Task<List<CustomerDTO>> GetAllAsync(string keyword)
         {
-            var query = _customerRepository.GetAllIncluding(c => c.MembershipTier)
+            return await _customerRepository.GetAll()
                 .AsNoTracking()
                 .WhereIf(!string.IsNullOrEmpty(keyword),
-                    c => c.Phone.Contains(keyword) || c.FullName.ToLower().Contains(keyword.ToLower()));
-
-            var customers = await query.ToListAsync();
-            var dtos = ObjectMapper.Map<List<CustomerDTO>>(customers);
-
-            for (int i = 0; i < customers.Count; i++)
-            {
-                if (customers[i].MembershipTier != null)
+                    c => c.Phone.Contains(keyword) || c.FullName.ToLower().Contains(keyword.ToLower()))
+                .OrderByDescending(c => c.RewardPoints)
+                .Select(c => new CustomerDTO
                 {
-                    dtos[i].MembershipTierName = customers[i].MembershipTier.Name;
-                }
-            }
-
-            return dtos;
+                    Id = c.Id,
+                    FullName = c.FullName,
+                    Email = c.Email,
+                    Phone = c.Phone,
+                    RewardPoints = c.RewardPoints,
+                    MembershipTierName = c.MembershipTier != null ? c.MembershipTier.Name : string.Empty
+                })
+                .ToListAsync();
         }
 
         public async Task CreateAsync(CreateCustomerDTO input)
@@ -111,20 +110,13 @@ namespace BoilerplateBanHang.Customers
 
         private async Task UpdateCustomerTierAsync(Customer customer)
         {
-            var tiers = await _membershipTierRepository.GetAll()
+            var bestTier = await _membershipTierRepository.GetAll()
                 .AsNoTracking()
                 .Where(t => t.MinPoints <= customer.RewardPoints)
-                .ToListAsync();
+                .OrderByDescending(t => t.MinPoints)
+                .FirstOrDefaultAsync();
 
-            if (tiers.Any())
-            {
-                var bestTier = tiers.OrderByDescending(t => t.MinPoints).First();
-                customer.MembershipTierId = bestTier.Id;
-            }
-            else
-            {
-                customer.MembershipTierId = null;
-            }
+            customer.MembershipTierId = bestTier?.Id;
         }
 
         public async Task<ImportCustomerResultDTO> CreateMultipleCustomersAsync(List<CreateCustomerDTO> inputList)
@@ -231,18 +223,51 @@ namespace BoilerplateBanHang.Customers
                 return result;
             }
 
+            // Tải trước danh sách hạng thành viên một lần duy nhất để tránh N+1 Query
+            var allTiers = await _membershipTierRepository.GetAll()
+                .AsNoTracking()
+                .OrderByDescending(t => t.MinPoints)
+                .ToListAsync();
+
             var customersToInsert = new List<Customer>();
             foreach (var input in inputList)
             {
                 var customer = ObjectMapper.Map<Customer>(input);
                 customer.RewardPoints = 0;
-                await UpdateCustomerTierAsync(customer);
+
+                // Xử lý xác định hạng thành viên trên memory dựa vào danh sách đã cache
+                var bestTier = allTiers.FirstOrDefault(t => t.MinPoints <= customer.RewardPoints);
+                customer.MembershipTierId = bestTier?.Id;
+
                 customersToInsert.Add(customer);
             }
 
             await _customerRepository.InsertRangeAsync(customersToInsert);
 
             return result;
+        }
+
+        [HttpPost]
+        public async Task DeleteMultipleAsync(List<int> ids)
+        {
+            if (ids == null || !ids.Any())
+            {
+                throw new Abp.UI.UserFriendlyException("Danh sách ID khách hàng cần xóa không được rỗng!");
+            }
+
+            var customersWithOrders = await _orderRepository.GetAll()
+                .AsNoTracking()
+                .Where(o => ids.Contains(o.CustomerID))
+                .Select(o => o.CustomerID)
+                .Distinct()
+                .ToListAsync();
+
+            if (customersWithOrders.Any())
+            {
+                throw new Abp.UI.UserFriendlyException($"Không thể xóa vì có {customersWithOrders.Count} khách hàng đã phát sinh giao dịch/hóa đơn trong hệ thống.");
+            }
+
+            await _customerRepository.DeleteAsync(c => ids.Contains(c.Id));
         }
     }
 }

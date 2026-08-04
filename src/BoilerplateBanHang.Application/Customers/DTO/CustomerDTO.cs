@@ -12,7 +12,6 @@ namespace BoilerplateBanHang.Customers.DTO
         public string Email { get; set; } = string.Empty;
         public string Phone { get; set; } = string.Empty;
         public int RewardPoints { get; set; } 
-        public int? MembershipTierId { get; set; }
         public string MembershipTierName { get; set; }
     }
 }

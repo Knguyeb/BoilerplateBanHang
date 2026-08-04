@@ -1,15 +1,21 @@
-﻿using System;
+﻿using Abp.Application.Services;
+using Abp.Authorization;
+using Abp.Domain.Repositories;
+using Abp.EntityFrameworkCore.Repositories;
+using Abp.UI;
+using BoilerplateBanHang.Models;
+using BoilerplateBanHang.Products.DTO;
+using EFCore.BulkExtensions;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using Abp.Application.Services;
-using Abp.Domain.Repositories;
-using BoilerplateBanHang.Products.DTO;
-using BoilerplateBanHang.Models;
-using Microsoft.EntityFrameworkCore;
 
 namespace BoilerplateBanHang.Products
 {
+    [AbpAuthorize]
     public class ProductAppService : ApplicationService
     {
         private readonly IRepository<Product, int> _productRepository;
@@ -17,7 +23,6 @@ namespace BoilerplateBanHang.Products
         private readonly IRepository<Category, int> _categoryRepository;
         private readonly IRepository<OrderDetail, int> _orderDetailRepository;
 
-        // 1. THÊM CONSTRUCTOR: Để hệ thống bơm dữ liệu vào 3 biến Repository
         public ProductAppService(
             IRepository<Product, int> productRepository,
             IRepository<Brand, int> brandRepository,
@@ -32,12 +37,6 @@ namespace BoilerplateBanHang.Products
 
         private async Task CheckInputAsync(string productCode, decimal price, int stock, int brandId, int categoryId, int? excludeId = null)
         {
-            var duplicateProduct = await _productRepository.FirstOrDefaultAsync(p => p.ProductCode == productCode && (!excludeId.HasValue || p.Id != excludeId.Value));
-            if (duplicateProduct != null)
-            {
-                throw new Abp.UI.UserFriendlyException($"Mã sản phẩm '{productCode}' đã tồn tại trong hệ thống (Trùng ProductCode)!");
-            }
-
             if (price <= 0)
             {
                 throw new Abp.UI.UserFriendlyException("Giá sản phẩm phải lớn hơn 0!");
@@ -48,14 +47,24 @@ namespace BoilerplateBanHang.Products
                 throw new Abp.UI.UserFriendlyException("Số lượng sản phẩm phải lớn hơn 0!");
             }
 
-            var brand = await _brandRepository.FirstOrDefaultAsync(b => b.Id == brandId);
-            if (brand == null)
+            // Chạy song song các truy vấn độc lập để tối ưu hiệu suất
+            var duplicateProductTask = _productRepository.FirstOrDefaultAsync(p => p.ProductCode == productCode && (!excludeId.HasValue || p.Id != excludeId.Value));
+            var brandTask = _brandRepository.FirstOrDefaultAsync(b => b.Id == brandId);
+            var categoryTask = _categoryRepository.FirstOrDefaultAsync(c => c.Id == categoryId);
+
+            await Task.WhenAll(duplicateProductTask, brandTask, categoryTask);
+
+            if (await duplicateProductTask != null)
+            {
+                throw new Abp.UI.UserFriendlyException($"Mã sản phẩm '{productCode}' đã tồn tại trong hệ thống (Trùng ProductCode)!");
+            }
+
+            if (await brandTask == null)
             {
                 throw new Abp.UI.UserFriendlyException($"Mã thương hiệu '{brandId}' không tồn tại trong hệ thống (Sai mã Brand)!");
             }
 
-            var category = await _categoryRepository.FirstOrDefaultAsync(c => c.Id == categoryId);
-            if (category == null)
+            if (await categoryTask == null)
             {
                 throw new Abp.UI.UserFriendlyException($"Mã danh mục '{categoryId}' không tồn tại trong hệ thống (Sai mã Category)!");
             }
@@ -63,37 +72,28 @@ namespace BoilerplateBanHang.Products
 
         public async Task<List<ProductDTO>> GetAllProductAsync()
         {
-            var list = await _productRepository.GetAll()
-                .Include(pd => pd.Brand)
-                .Include(pd => pd.Category)
+            return await _productRepository.GetAll()
+                .AsNoTracking()
+                .OrderBy(x => x.ProductCode)
+                .Select(x => new ProductDTO
+                {
+                    Id = x.Id,
+                    ProductCode = x.ProductCode,
+                    Name = x.Name,
+                    Price = x.Price,
+                    Stock = x.Stock
+                })
                 .ToListAsync();
-
-            var dtos = ObjectMapper.Map<List<ProductDTO>>(list);
-
-            // Format giá tiền cho toàn bộ danh sách sản phẩm
-            foreach (var dto in dtos)
-            {
-                dto.FormattedPrice = dto.Price.ToString("N0") + " VNĐ";
-            }
-
-            return dtos;
         }
 
-        public async Task<ProductDTO> GetProductAsync(int id)
+        public async Task<ProductDetailDTO> GetProductAsync(int id)
         {
             var product = await _productRepository.GetAll()
+                .AsNoTracking()
                 .Include(pd => pd.Brand).Include(pd => pd.Category)
                 .FirstOrDefaultAsync(pd => pd.Id == id);
 
-            var dto = ObjectMapper.Map<ProductDTO>(product);
-
-            // Format giá tiền cho 1 sản phẩm chi tiết
-            if (dto != null)
-            {
-                dto.FormattedPrice = dto.Price.ToString("N0") + " VNĐ";
-            }
-
-            return dto;
+            return ObjectMapper.Map<ProductDetailDTO>(product);
         }
 
         public async Task CreateProductAsync(CreateProductDTO input)
@@ -104,7 +104,7 @@ namespace BoilerplateBanHang.Products
             await _productRepository.InsertAsync(product);
         }
 
-        public async Task UpdateProductAsync(ProductDTO input)
+        public async Task UpdateProductAsync(ProductDetailDTO input)
         {
             await CheckInputAsync(input.ProductCode, input.Price, input.Stock, input.BrandID, input.CategoryID, input.Id);
 
@@ -125,91 +125,204 @@ namespace BoilerplateBanHang.Products
             await _productRepository.DeleteAsync(id);
         }
 
-        public async Task<List<ProductDTO>> GetLowStockProductsAsync(int threshold = 10)
+        public async Task<List<ProductDetailDTO>> GetLowStockProductsAsync(int threshold = 10)
         {
             var lowStockProducts = await _productRepository.GetAll()
-                .Include(pd => pd.Brand)
-                .Include(pd => pd.Category)
-                .Where(pd => pd.Stock <= threshold) // Lọc các sản phẩm có tồn kho bằng hoặc thấp hơn mức cảnh báo
-                .OrderBy(pd => pd.Stock) // Sắp xếp tăng dần: Sản phẩm nào càng ít hàng (gần 0 nhất) sẽ hiển thị lên đầu
+                .AsNoTracking()
+                .Where(x => x.Stock <= threshold)
+                .OrderBy(x => x.Stock)
+                .Select(x => new ProductDetailDTO
+                {
+                    ProductCode = x.ProductCode,
+                    Name = x.Name,
+                    Stock = x.Stock
+                })
                 .ToListAsync();
 
-            var dtos = ObjectMapper.Map<List<ProductDTO>>(lowStockProducts);
-
-            // Format giá tiền cho danh sách sản phẩm sắp hết hàng
-            foreach (var dto in dtos)
-            {
-                dto.FormattedPrice = dto.Price.ToString("N0") + " VNĐ";
-            }
-
-            return dtos;
+            return ObjectMapper.Map<List<ProductDetailDTO>>(lowStockProducts);
         }
 
-        public async Task CreateMultipleProductsAsync(List<CreateProductDTO> inputList)
+        public async Task<ImportProductResultDTO> CreateMultipleProductsAsync(List<CreateProductDTO> inputList)
         {
+            var result = new ImportProductResultDTO();
+
             if (inputList == null || !inputList.Any())
             {
-                throw new Abp.UI.UserFriendlyException("Danh sách sản phẩm không được rỗng!");
-            }
-
-            var duplicateCodeInInput = inputList
-                .GroupBy(p => p.ProductCode)
-                .Where(g => g.Count() > 1)
-                .Select(g => g.Key)
-                .ToList();
-
-            if (duplicateCodeInInput.Any())
-            {
-                throw new Abp.UI.UserFriendlyException($"Có mã sản phẩm bị lặp lại trong danh sách gửi lên: {string.Join(", ", duplicateCodeInInput)}");
-            }
-
-            foreach (var input in inputList)
-            {
-                if (input.Price <= 0)
+                result.Errors.Add(new ProductErrorDetailDTO
                 {
-                    throw new Abp.UI.UserFriendlyException($"Sản phẩm '{input.ProductCode}': Giá sản phẩm phải lớn hơn 0!");
-                }
-                if (input.Stock <= 0)
-                {
-                    throw new Abp.UI.UserFriendlyException($"Sản phẩm '{input.ProductCode}': Số lượng sản phẩm phải lớn hơn 0!");
-                }
+                    RowIndex = 0,
+                    FieldName = "General",
+                    ErrorCode = "EMPTY_LIST",
+                    Message = "Danh sách sản phẩm không được rỗng!"
+                });
+                return result;
             }
 
-            var codes = inputList.Select(p => p.ProductCode).ToList();
-            var existingProducts = await _productRepository.GetAllListAsync(p => codes.Contains(p.ProductCode));
+            // 1. Kiểm tra mã sản phẩm bị trùng lặp ngay trong danh sách gửi lên
+            var duplicateGroups = inputList
+                .Select((item, index) => new { Item = item, RowIndex = index + 1 })
+                .GroupBy(x => x.Item.ProductCode)
+                .Where(g => g.Count() > 1);
 
-            if (existingProducts.Any())
+            foreach (var group in duplicateGroups)
             {
-                var existingCodes = string.Join(", ", existingProducts.Select(p => p.ProductCode));
-                throw new Abp.UI.UserFriendlyException($"Các mã sản phẩm sau đã tồn tại trong hệ thống: {existingCodes}");
+                foreach (var entry in group)
+                {
+                    result.Errors.Add(new ProductErrorDetailDTO
+                    {
+                        RowIndex = entry.RowIndex,
+                        FieldName = "ProductCode",
+                        ErrorCode = "DUPLICATE_CODE",
+                        Message = $"Mã sản phẩm '{group.Key}' bị trùng lặp trong danh sách."
+                    });
+                }
             }
 
-            var brandIds = inputList.Select(p => p.BrandID).Distinct().ToList();
-            var categoryIds = inputList.Select(p => p.CategoryID).Distinct().ToList();
+            // 2. Kiểm tra giá và số lượng từng dòng
+            for (int i = 0; i < inputList.Count; i++)
+            {
+                var item = inputList[i];
+                int rowIndex = i + 1;
 
-            var existingBrands = await _brandRepository.GetAllListAsync(b => brandIds.Contains(b.Id));
-            var existingBrandIds = existingBrands.Select(b => b.Id).ToList();
-            var invalidBrands = brandIds.Where(id => !existingBrandIds.Contains(id)).ToList();
+                if (item.Price <= 0)
+                {
+                    result.Errors.Add(new ProductErrorDetailDTO
+                    {
+                        RowIndex = rowIndex,
+                        FieldName = "Price",
+                        ErrorCode = "INVALID_PRICE",
+                        Message = $"Sản phẩm '{item.ProductCode}': Giá phải lớn hơn 0."
+                    });
+                }
 
+                if (item.Stock <= 0)
+                {
+                    result.Errors.Add(new ProductErrorDetailDTO
+                    {
+                        RowIndex = rowIndex,
+                        FieldName = "Stock",
+                        ErrorCode = "INVALID_STOCK",
+                        Message = $"Sản phẩm '{item.ProductCode}': Số lượng phải lớn hơn 0."
+                    });
+                }
+            }
+
+            var productCodes = inputList.Select(x => x.ProductCode).ToList();
+            var brandIds = inputList.Select(x => x.BrandID).Distinct().ToList();
+            var categoryIds = inputList.Select(x => x.CategoryID).Distinct().ToList();
+
+            // 3. Truy vấn kiểm tra dữ liệu trong Database (chạy song song)
+            var existingProductsTask = _productRepository.GetAll()
+                .Where(x => productCodes.Contains(x.ProductCode))
+                .Select(x => x.ProductCode)
+                .ToListAsync();
+
+            var existingBrandsTask = _brandRepository.GetAll()
+                .Where(x => brandIds.Contains(x.Id))
+                .Select(x => x.Id)
+                .ToListAsync();
+
+            var existingCategoriesTask = _categoryRepository.GetAll()
+                .Where(x => categoryIds.Contains(x.Id))
+                .Select(x => x.Id)
+                .ToListAsync();
+
+            await Task.WhenAll(existingProductsTask, existingBrandsTask, existingCategoriesTask);
+
+            var existingProducts = await existingProductsTask;
+            var existingBrands = await existingBrandsTask;
+            var existingCategories = await existingCategoriesTask;
+
+            // Kiểm tra mã sản phẩm đã tồn tại trong DB
+            for (int i = 0; i < inputList.Count; i++)
+            {
+                if (existingProducts.Contains(inputList[i].ProductCode))
+                {
+                    result.Errors.Add(new ProductErrorDetailDTO
+                    {
+                        RowIndex = i + 1,
+                        FieldName = "ProductCode",
+                        ErrorCode = "PRODUCT_EXISTS",
+                        Message = $"Mã sản phẩm '{inputList[i].ProductCode}' đã tồn tại trong hệ thống."
+                    });
+                }
+            }
+
+            // Kiểm tra BrandID không hợp lệ
+            var invalidBrands = brandIds.Except(existingBrands).ToList();
             if (invalidBrands.Any())
             {
-                throw new Abp.UI.UserFriendlyException($"Các mã thương hiệu sau không tồn tại trong hệ thống: {string.Join(", ", invalidBrands)}");
+                for (int i = 0; i < inputList.Count; i++)
+                {
+                    if (invalidBrands.Contains(inputList[i].BrandID))
+                    {
+                        result.Errors.Add(new ProductErrorDetailDTO
+                        {
+                            RowIndex = i + 1,
+                            FieldName = "BrandID",
+                            ErrorCode = "INVALID_BRAND",
+                            Message = $"Mã thương hiệu ID '{inputList[i].BrandID}' không tồn tại."
+                        });
+                    }
+                }
             }
 
-            var existingCategories = await _categoryRepository.GetAllListAsync(c => categoryIds.Contains(c.Id));
-            var existingCategoryIds = existingCategories.Select(c => c.Id).ToList();
-            var invalidCategories = categoryIds.Where(id => !existingCategoryIds.Contains(id)).ToList();
-
+            // Kiểm tra CategoryID không hợp lệ
+            var invalidCategories = categoryIds.Except(existingCategories).ToList();
             if (invalidCategories.Any())
             {
-                throw new Abp.UI.UserFriendlyException($"Các mã danh mục sau không tồn tại trong hệ thống: {string.Join(", ", invalidCategories)}");
+                for (int i = 0; i < inputList.Count; i++)
+                {
+                    if (invalidCategories.Contains(inputList[i].CategoryID))
+                    {
+                        result.Errors.Add(new ProductErrorDetailDTO
+                        {
+                            RowIndex = i + 1,
+                            FieldName = "CategoryID",
+                            ErrorCode = "INVALID_CATEGORY",
+                            Message = $"Mã danh mục ID '{inputList[i].CategoryID}' không tồn tại."
+                        });
+                    }
+                }
             }
 
-            foreach (var input in inputList)
+            // Nếu có bất kỳ lỗi nào, trả về danh sách lỗi ngay mà không thực hiện insert
+            if (!result.IsSuccess)
             {
-                var product = ObjectMapper.Map<Product>(input);
-                await _productRepository.InsertAsync(product);
+                return result;
             }
+
+            // Nếu hợp lệ hoàn toàn, thực hiện thêm mới hàng loạt
+            var products = ObjectMapper.Map<List<Product>>(inputList);
+            await _productRepository.GetDbContext().BulkInsertAsync(products);
+
+            return result;
+        }
+
+        [HttpPost]
+        public async Task DeleteMultipleProductsAsync(List<int> ids)
+        {
+            if (ids == null || !ids.Any())
+            {
+                throw new Abp.UI.UserFriendlyException("Danh sách ID sản phẩm cần xóa không được rỗng!");
+            }
+
+            var distinctIds = ids.Distinct().ToList();
+
+            // Kiểm tra xem có sản phẩm nào trong danh sách đã phát sinh giao dịch trong hóa đơn hay chưa
+            var productsWithOrders = await _orderDetailRepository.GetAll()
+                .Where(od => distinctIds.Contains(od.ProductId))
+                .Select(od => od.ProductId)
+                .Distinct()
+                .ToListAsync();
+
+            if (productsWithOrders.Any())
+            {
+                throw new Abp.UI.UserFriendlyException($"Không thể xóa vì có {productsWithOrders.Count} sản phẩm đã phát sinh giao dịch trong hóa đơn của khách hàng.");
+            }
+
+            // Xóa hàng loạt trực tiếp thông qua Repository của ABP
+            await _productRepository.DeleteAsync(p => distinctIds.Contains(p.Id));
         }
     }
 }

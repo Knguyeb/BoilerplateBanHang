@@ -4,6 +4,7 @@ using Abp.Domain.Repositories;
 using Abp.EntityFrameworkCore.Repositories;
 using BoilerplateBanHang.Brands.DTO;
 using BoilerplateBanHang.Models;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Generic;
@@ -13,6 +14,7 @@ using System.Threading.Tasks;
 
 namespace BoilerplateBanHang.Brands
 {
+    [AbpAuthorize]
     public class BrandAppService : ApplicationService
     {
         private readonly IRepository<Brand, int> _brandRepository;
@@ -28,6 +30,7 @@ namespace BoilerplateBanHang.Brands
         {
             var duplicateBrand = await _brandRepository.GetAll()
                 .AsNoTracking()
+                .OrderBy(b => b.BrandCode)
                 .FirstOrDefaultAsync(b => b.BrandCode == brandCode && (!excludeId.HasValue || b.Id != excludeId.Value));
             if (duplicateBrand != null)
             {
@@ -39,11 +42,12 @@ namespace BoilerplateBanHang.Brands
         {
             var list = await _brandRepository.GetAll()
                 .AsNoTracking()
+                .OrderBy(x => x.Id)
                 .ToListAsync();
+
             return ObjectMapper.Map<List<BrandDTO>>(list);
         }
 
-        [AbpAuthorize]
         public async Task CreateBrandAsync(CreateBrandDTO input)
         {
             await CheckInputAsync(input.BrandCode);
@@ -52,7 +56,6 @@ namespace BoilerplateBanHang.Brands
             await _brandRepository.InsertAsync(brand);
         }
 
-        [AbpAuthorize]
         public async Task UpdateBrandAsync(BrandDTO input)
         {
             await CheckInputAsync(input.BrandCode, input.Id);
@@ -62,7 +65,6 @@ namespace BoilerplateBanHang.Brands
             await _brandRepository.UpdateAsync(brand);
         }
 
-        [AbpAuthorize]
         public async Task DeleteBrandAsync(int id)
         {
             var isBrandInUse = await _productRepository.GetAll().AnyAsync(p => p.BrandId == id);
@@ -75,7 +77,6 @@ namespace BoilerplateBanHang.Brands
             await _brandRepository.DeleteAsync(id);
         }
 
-        [AbpAuthorize]
         public async Task<ImportBrandResultDTO> CreateMultipleBrandsAsync(List<CreateBrandDTO> inputList)
         {
             var result = new ImportBrandResultDTO();
@@ -146,6 +147,25 @@ namespace BoilerplateBanHang.Brands
             await _brandRepository.InsertRangeAsync(brandsToInsert);
 
             return result;
+        }
+
+        [HttpPost]
+        public async Task DeleteMultipleBrandsAsync(List<int> ids)
+        {
+            if (ids == null || !ids.Any()) return;
+
+            var distinctIds = ids.Distinct().ToList();
+
+            var isBrandInUse = await _productRepository.GetAll()
+                .AnyAsync(p => distinctIds.Contains(p.BrandId));
+
+            if (isBrandInUse)
+            {
+                throw new Abp.UI.UserFriendlyException("Không thể xóa! Một số thương hiệu trong danh sách đang có sản phẩm tồn tại.");
+            }
+
+            // Xóa hàng loạt trực tiếp thông qua Repository của ABP
+            await _brandRepository.DeleteAsync(b => distinctIds.Contains(b.Id));
         }
     }
 }

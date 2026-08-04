@@ -4,6 +4,7 @@ using Abp.Domain.Repositories;
 using Abp.EntityFrameworkCore.Repositories;
 using BoilerplateBanHang.Categories.DTO;
 using BoilerplateBanHang.Models;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Generic;
@@ -14,6 +15,7 @@ using System.Threading.Tasks;
 
 namespace BoilerplateBanHang.Categories
 {
+    [AbpAuthorize]
     public class CategoryAppService : ApplicationService
     {
         private readonly IRepository<Category, int> _categoryRepository;
@@ -30,6 +32,7 @@ namespace BoilerplateBanHang.Categories
         {
             var duplicateBrand = await _categoryRepository.GetAll()
                 .AsNoTracking()
+                .OrderBy(c => c.CategoryCode)
                 .FirstOrDefaultAsync(c => c.CategoryCode == categoryCode && (!excludeId.HasValue || c.Id != excludeId.Value));
             if (duplicateBrand != null)
             {
@@ -41,11 +44,11 @@ namespace BoilerplateBanHang.Categories
         {
             var list = await _categoryRepository.GetAll()
                 .AsNoTracking()
+                .OrderBy(x => x.Id)
                 .ToListAsync();
             return ObjectMapper.Map<List<CategoryDTO>>(list);
         }
 
-        [AbpAuthorize]
         public async Task CreateCategoryAsync(CreateCategoryDTO input)
         {
             await CheckInputAsync(input.CategoryCode);
@@ -54,7 +57,6 @@ namespace BoilerplateBanHang.Categories
             await _categoryRepository.InsertAsync(category);
         }
 
-        [AbpAuthorize]
         public async Task UpdateCategoryAsync(CategoryDTO input)
         {
             await CheckInputAsync(input.CategoryCode, input.Id);
@@ -64,7 +66,6 @@ namespace BoilerplateBanHang.Categories
             await _categoryRepository.UpdateAsync(category);
         }
 
-        [AbpAuthorize]
         public async Task DeleteCategoryAsync(int id)
         {
             var isCategoryInUse = await _productRepository.GetAll()
@@ -78,7 +79,6 @@ namespace BoilerplateBanHang.Categories
             await _categoryRepository.DeleteAsync(id);
         }
 
-        [AbpAuthorize]
         public async Task<ImportCategoryResultDTO> CreateMultipleCategoriesAsync(List<CreateCategoryDTO> inputList)
         {
             var result = new ImportCategoryResultDTO();
@@ -149,6 +149,26 @@ namespace BoilerplateBanHang.Categories
             await _categoryRepository.InsertRangeAsync(categoriesToInsert);
 
             return result;
+        }
+
+        [HttpPost]
+        public async Task DeleteMultipleCategoriesAsync(List<int> ids)
+        {
+            if (ids == null || !ids.Any()) return;
+
+            var distinctIds = ids.Distinct().ToList();
+
+            // Kiểm tra xem có danh mục nào đang có sản phẩm sử dụng hay không
+            var isCategoryInUse = await _productRepository.GetAll()
+                .AnyAsync(p => distinctIds.Contains(p.CategoryId));
+
+            if (isCategoryInUse)
+            {
+                throw new Abp.UI.UserFriendlyException("Không thể xóa! Một số danh mục trong danh sách đang có sản phẩm tồn tại.");
+            }
+
+            // Xóa hàng loạt trực tiếp thông qua Repository của ABP
+            await _categoryRepository.DeleteAsync(c => distinctIds.Contains(c.Id));
         }
     }
 }

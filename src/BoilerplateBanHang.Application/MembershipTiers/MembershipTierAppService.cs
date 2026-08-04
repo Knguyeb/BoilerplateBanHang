@@ -5,6 +5,7 @@ using BoilerplateBanHang.MembershipTiers.DTO;
 using BoilerplateBanHang.Models;
 using Microsoft.EntityFrameworkCore;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace BoilerplateBanHang.MembershipTiers
@@ -23,6 +24,7 @@ namespace BoilerplateBanHang.MembershipTiers
         {
             var tiers = await _membershipTierRepository.GetAll()
                 .AsNoTracking()
+                .OrderBy(t => t.MinPoints)
                 .ToListAsync();
             return ObjectMapper.Map<List<MembershipTierDTO>>(tiers);
         }

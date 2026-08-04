@@ -1,6 +1,8 @@
 ﻿using Abp.Application.Services.Dto;
 using Abp.AutoMapper;
 using BoilerplateBanHang.Models;
+using System;
+using System.Collections.Generic;
 
 namespace BoilerplateBanHang.Orders.DTO
 {
@@ -8,10 +10,13 @@ namespace BoilerplateBanHang.Orders.DTO
     public class OrderDetailDTO
     {
         public int Id { get; set; }
-        public int ProductID { get; set; }
-        public string ProductName { get; set; }
-        public int Quantity { get; set; }
-        public decimal UnitPrice { get; set; }
-        public string FormattedUnitPrice { get; set; }
+        public string OrderCode { get; set; }
+        public DateTime OrderDate { get; set; }
+        public string CustomerName { get; set; }
+        public string CustomerPhone { get; set; }
+        public string CustomerEmail { get; set; }
+        public decimal TotalAmount { get; set; }
+        public int PointsEarned { get; set; }
+        public List<OrderItemDTO> Items { get; set; }
     }
 }
